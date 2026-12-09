@@ -22,7 +22,7 @@
     "team-vault",
     "cli"
   ],
-  "license": "UNLICENSED",
+  "license": "PolyForm-Shield-1.0.0",
   "publishConfig": {
     "access": "public"
   },

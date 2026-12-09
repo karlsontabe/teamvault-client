@@ -45,6 +45,10 @@ Empreinte attendue pour cette version : `cc799436efa027cbb4b67ec1f1c2540b3e3544f
 - **Aucun audit indépendant** n'a été réalisé. Lisez le code, signalez ce qui vous paraît faux.
 - Pour la page de sécurité complète, y compris les limites : [teamvault.fr/securite](https://teamvault.fr/securite).
 
+## Licence
+
+[PolyForm Shield 1.0.0](LICENSE) : vous pouvez lire, auditer, exécuter et modifier ce code, y compris pour votre usage, mais **pas** l'employer pour proposer un produit ou un service qui concurrence Team Vault. Les dépendances (`@noble/hashes`, `@noble/post-quantum`) restent sous leur propre licence.
+
 ## Signaler un problème
 
 Écrivez à l'éditeur (adresse dans les [mentions légales](https://teamvault.fr/mentions-legales)). Merci de laisser un délai raisonnable avant toute divulgation publique.
