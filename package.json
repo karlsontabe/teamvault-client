@@ -1,0 +1,17 @@
+{
+  "name": "teamvault-client",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Code client de Team Vault : chiffrement dans le navigateur et ligne de commande, publié pour être relu et vérifié.",
+  "type": "module",
+  "scripts": {
+    "test": "node --import ./scripts/register-ts.mjs --experimental-strip-types --no-warnings scripts/pq-test.mjs"
+  },
+  "dependencies": {
+    "@noble/hashes": "^2.4.0",
+    "@noble/post-quantum": "0.7.1"
+  },
+  "engines": {
+    "node": ">=22.6"
+  }
+}
