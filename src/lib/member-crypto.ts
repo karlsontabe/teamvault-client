@@ -374,3 +374,49 @@ export async function fingerprint(publicB64: string, pqPublicB64?: string | null
 export async function fingerprintCompact(publicB64: string, pqPublicB64?: string | null): Promise<string> {
   return (await sha256Hex(fingerprintInput(publicB64, pqPublicB64))).slice(0, 20);
 }
+
+// --- Sauvegarde des clés de coffres : la liste (coffre -> clé) est chiffrée dans le navigateur par une clé dérivée de la clé privée ECDH du
+// membre (PKCS#8). Cette clé privée ne change pas quand on change de phrase ni quand on récupère le compte avec la clé de récupération : la
+// sauvegarde reste donc lisible avec la phrase OU avec la clé de récupération. Le serveur ne garde qu'un bloc illisible.
+
+const BACKUP_INFO = te.encode("team-vault/vault-keys-backup/v1");
+const BACKUP_VERSION = 1;
+const VAULT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const VAULT_KEY_RE = /^[A-Za-z0-9_-]{43}$/;
+
+async function backupAesKey(pkcs8B64: string): Promise<CryptoKey> {
+  const base = await crypto.subtle.importKey("raw", fromB64u(pkcs8B64), "HKDF", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-256", salt: te.encode("team-vault/vault-keys-backup/salt"), info: BACKUP_INFO },
+    base,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"],
+  );
+}
+
+/** Chiffre la liste des clés de coffres (identifiant -> clé) : version (1 o) | IV (12 o) | texte chiffré, en base64url. */
+export async function sealVaultKeys(pkcs8B64: string, keys: Record<string, string>): Promise<string> {
+  const clean: Record<string, string> = {};
+  for (const [id, k] of Object.entries(keys)) if (VAULT_ID_RE.test(id) && VAULT_KEY_RE.test(k)) clean[id] = k;
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: BACKUP_INFO }, await backupAesKey(pkcs8B64), te.encode(JSON.stringify(clean))));
+  const out = new Uint8Array(1 + 12 + ct.length);
+  out[0] = BACKUP_VERSION;
+  out.set(iv, 1);
+  out.set(ct, 13);
+  return toB64u(out);
+}
+
+/** Rouvre la sauvegarde. Lève une erreur si le bloc est altéré ou si la clé privée n'est pas la bonne ; les entrées mal formées sont ignorées. */
+export async function openVaultKeys(pkcs8B64: string, blobB64: string): Promise<Record<string, string>> {
+  const data = fromB64u(blobB64);
+  if (data[0] !== BACKUP_VERSION || data.length < 1 + 12 + 16) throw new Error("Sauvegarde des clés invalide");
+  const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: data.slice(1, 13), additionalData: BACKUP_INFO }, await backupAesKey(pkcs8B64), data.slice(13));
+  const parsed: unknown = JSON.parse(new TextDecoder().decode(plain));
+  const out: Record<string, string> = {};
+  if (parsed && typeof parsed === "object") {
+    for (const [id, k] of Object.entries(parsed)) if (VAULT_ID_RE.test(id) && typeof k === "string" && VAULT_KEY_RE.test(k)) out[id] = k;
+  }
+  return out;
+}

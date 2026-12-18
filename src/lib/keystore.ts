@@ -26,3 +26,17 @@ export function keyFromHash(): string | null {
   const m = /[#&]k=([A-Za-z0-9_-]+)/.exec(window.location.hash);
   return m ? m[1] : null;
 }
+
+/** Toutes les clés de coffres mémorisées dans ce navigateur (identifiant du coffre -> clé). */
+export function listKeys(): Record<string, string> {
+  const out: Record<string, string> = {};
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const name = localStorage.key(i);
+      if (!name || !name.startsWith(prefix)) continue;
+      const v = localStorage.getItem(name);
+      if (v) out[name.slice(prefix.length)] = v;
+    }
+  } catch {}
+  return out;
+}

@@ -1,6 +1,6 @@
 // Tests de la clé de récupération (src/lib/member-crypto.ts). Sans serveur ni base. Usage : npm run test:recovery
 import {
-  createMemberKeys, createRecovery, newRecoveryKey, parseRecoveryKey, recoverMemberKeys, rewrapMemberKeys, unlockMemberKeys, upgradeMemberKeys,
+  createMemberKeys, createRecovery, newRecoveryKey, openVaultKeys, parseRecoveryKey, sealVaultKeys, recoverMemberKeys, rewrapMemberKeys, unlockMemberKeys, upgradeMemberKeys,
 } from "../src/lib/member-crypto.ts";
 
 let failed = 0;
@@ -74,6 +74,26 @@ const noPq = { ...legacyPlain.stored, pq_public_key: null };
 // (un compte d'avant n'a pas de graine ML-KEM : on ne peut pas le fabriquer ici sans l'API interne ; on vérifie seulement le refus propre)
 check("migration : un compte déjà post-quantique refuse la mise à niveau", await rejects(() => upgradeMemberKeys(legacyPlain.stored, phrase)));
 void noPq;
+
+// --- Sauvegarde des clés de coffres
+const VID1 = "6f1c2a3e-1111-4222-8333-444455556666", VID2 = "7a2d3b4f-aaaa-4bbb-8ccc-ddddeeeeffff";
+const VK1 = "A".repeat(43), VK2 = "b-_".repeat(14) + "Z";
+const bk = await createMemberKeys(phrase);
+const blob = await sealVaultKeys(bk.pkcs8B64, { [VID1]: VK1, [VID2]: VK2 });
+const back = await openVaultKeys(bk.pkcs8B64, blob);
+check("sauvegarde : relue à l'identique", back[VID1] === VK1 && back[VID2] === VK2 && Object.keys(back).length === 2);
+check("sauvegarde : deux chiffrements du même contenu diffèrent", (await sealVaultKeys(bk.pkcs8B64, { [VID1]: VK1 })) !== (await sealVaultKeys(bk.pkcs8B64, { [VID1]: VK1 })));
+check("sauvegarde : refusée avec les clés d'un autre compte", await rejects(async () => openVaultKeys((await createMemberKeys(phrase)).pkcs8B64, blob)));
+check("sauvegarde : un bloc altéré est refusé", await rejects(() => openVaultKeys(bk.pkcs8B64, blob.slice(0, -4) + (blob.endsWith("AAAA") ? "BBBB" : "AAAA"))));
+check("sauvegarde : un bloc tronqué est refusé", await rejects(() => openVaultKeys(bk.pkcs8B64, blob.slice(0, 10))));
+const junk = await openVaultKeys(bk.pkcs8B64, await sealVaultKeys(bk.pkcs8B64, { "pas-un-uuid": VK1, [VID1]: "trop-court", [VID2]: VK2 }));
+check("sauvegarde : les entrées mal formées sont écartées", Object.keys(junk).length === 1 && junk[VID2] === VK2);
+// Elle reste lisible après un changement de phrase ET après une récupération avec la clé de récupération (même clé privée).
+const bkNew = await rewrapMemberKeys(bk.stored, phrase, "une autre phrase tout aussi longue 456");
+const afterRewrap = await unlockMemberKeys(bkNew, "une autre phrase tout aussi longue 456");
+check("sauvegarde : lisible après un changement de phrase", (await openVaultKeys(afterRewrap.pkcs8B64, blob))[VID1] === VK1);
+const afterRecovery = await recoverMemberKeys(bk.stored, bk.recoveryKey, "encore une autre phrase 789 bien longue");
+check("sauvegarde : lisible après une récupération avec la clé", (await openVaultKeys(afterRecovery.pkcs8B64, blob))[VID2] === VK2);
 
 console.log(failed ? `\n${failed} test(s) en échec` : "\nTous les tests passent");
 process.exit(failed ? 1 : 0);
