@@ -5,7 +5,7 @@
   "description": "Code client de Team Vault : chiffrement dans le navigateur et ligne de commande, publié pour être relu et vérifié.",
   "type": "module",
   "scripts": {
-    "test": "node --import ./scripts/register-ts.mjs --experimental-strip-types --no-warnings scripts/pq-test.mjs"
+    "test": "node --import ./scripts/register-ts.mjs --experimental-strip-types --no-warnings scripts/pq-test.mjs && node --import ./scripts/register-ts.mjs --experimental-strip-types --no-warnings scripts/recovery-test.mjs"
   },
   "dependencies": {
     "@noble/hashes": "^2.4.0",

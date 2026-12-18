@@ -11,6 +11,10 @@
 //  - membre v2 : enveloppe hybride ML-KEM-768 + ECDH (résiste à un futur ordinateur quantique) ;
 //  - membre d'avant : ECDH éphémère + HKDF + AES-GCM seul. Le compte passe en v2 tout seul à son prochain déverrouillage.
 // Seul le membre peut ouvrir l'enveloppe avec ses clés privées.
+//
+// Clé de récupération : une seconde copie des mêmes clés privées est chiffrée par une clé aléatoire de 160 bits, montrée une seule fois au membre
+// (kit de secours) et jamais envoyée. Le serveur ne garde que ce bloc illisible. Si le membre perd sa phrase, la clé de récupération rouvre
+// ses clés et lui permet d'en choisir une nouvelle, sans toucher à ses accès. Sans elle ni la phrase, rien n'est récupérable.
 
 import { argon2idAsync } from "@noble/hashes/argon2.js";
 import { fromB64u, sha256Hex, toB64u } from "./crypto";
@@ -44,6 +48,10 @@ export interface StoredMemberKeys {
   kdf_m?: number | null;
   kdf_t?: number | null;
   kdf_p?: number | null;
+  /** Copie des clés privées chiffrée par la clé de récupération (base64url). Absente (null) tant que le membre n'a pas créé sa clé. */
+  recovery_enc?: string | null;
+  /** Date de création de la clé de récupération (donnée par le serveur, en lecture). */
+  recovery_at?: string | null;
 }
 
 type Kdf = { kdf: "pbkdf2"; iterations: number } | { kdf: "argon2id"; m: number; t: number; p: number };
@@ -144,17 +152,120 @@ export interface Unlocked {
   pq: SessionPq | null;
 }
 
-/** Crée les clés d'un membre (ECDH + ML-KEM-768) et les chiffre avec sa phrase. */
-export async function createMemberKeys(phrase: string): Promise<{ stored: StoredMemberKeys } & Unlocked> {
+// --- Clé de récupération : 20 octets aléatoires, écrits en base 32 (alphabet de Crockford : sans I, L, O, U) par groupes de 4 caractères.
+
+const B32 = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+export const RECOVERY_BYTES = 20;
+const RECOVERY_INFO = te.encode("team-vault/recovery/v1");
+const RECOVERY_VERSION = 1;
+
+function b32encode(bytes: Uint8Array): string {
+  let bits = 0, value = 0, out = "";
+  for (const b of bytes) {
+    value = (value << 8) | b;
+    bits += 8;
+    while (bits >= 5) {
+      out += B32[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+    value &= (1 << bits) - 1;
+  }
+  if (bits > 0) out += B32[(value << (5 - bits)) & 31];
+  return out;
+}
+
+/** Une clé de récupération neuve, lisible : « XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX ». */
+export function newRecoveryKey(): string {
+  return b32encode(crypto.getRandomValues(new Uint8Array(RECOVERY_BYTES))).replace(/(.{4})(?=.)/g, "$1-");
+}
+
+/** Lit une clé de récupération saisie à la main : majuscules ou minuscules, tirets et espaces facultatifs, « O » lu comme 0, « I » et « L » comme 1. */
+export function parseRecoveryKey(text: string): Bytes | null {
+  const s = text.toUpperCase().replace(/[\s-]/g, "").replace(/O/g, "0").replace(/[IL]/g, "1");
+  if (s.length !== Math.ceil((RECOVERY_BYTES * 8) / 5) || [...s].some((c) => !B32.includes(c))) return null;
+  let bits = 0, value = 0;
+  const out: number[] = [];
+  for (const c of s) {
+    value = (value << 5) | B32.indexOf(c);
+    bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 255);
+      bits -= 8;
+      value &= (1 << bits) - 1;
+    }
+  }
+  return out.length === RECOVERY_BYTES ? new Uint8Array(out) : null;
+}
+
+async function recoveryAesKey(raw: Bytes): Promise<CryptoKey> {
+  const base = await crypto.subtle.importKey("raw", raw, "HKDF", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-256", salt: te.encode("team-vault/recovery/salt"), info: RECOVERY_INFO },
+    base,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"],
+  );
+}
+
+/** Chiffre le contenu de la clé privée (celui de enc_private) avec la clé de récupération : version (1 o) | IV (12 o) | texte chiffré. */
+async function recoveryEncrypt(plain: Bytes, raw: Bytes): Promise<string> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: RECOVERY_INFO }, await recoveryAesKey(raw), plain));
+  const out = new Uint8Array(1 + 12 + ct.length);
+  out[0] = RECOVERY_VERSION;
+  out.set(iv, 1);
+  out.set(ct, 13);
+  return toB64u(out);
+}
+
+async function recoveryDecrypt(blobB64: string, raw: Bytes): Promise<Bytes> {
+  const data = fromB64u(blobB64);
+  if (data[0] !== RECOVERY_VERSION || data.length < 1 + 12 + 16) throw new Error("Bloc de récupération invalide");
+  return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: data.slice(1, 13), additionalData: RECOVERY_INFO }, await recoveryAesKey(raw), data.slice(13)));
+}
+
+/** Crée la clé de récupération d'un compte existant (phrase en main) : renvoie la clé à montrer UNE fois et le bloc à enregistrer côté serveur. */
+export async function createRecovery(stored: StoredMemberKeys, phrase: string): Promise<{ recoveryKey: string; recovery_enc: string }> {
+  const plain = await decryptPlain(stored, phrase);
+  const recoveryKey = newRecoveryKey();
+  return { recoveryKey, recovery_enc: await recoveryEncrypt(plain, parseRecoveryKey(recoveryKey)!) };
+}
+
+/**
+ * Phrase perdue : rouvre les clés avec la clé de récupération et les rechiffre sous une NOUVELLE phrase. Les clés ne changent pas
+ * (les accès aux coffres restent valables) et la clé de récupération reste la même. Lève une erreur si la clé est fausse.
+ */
+export async function recoverMemberKeys(stored: StoredMemberKeys, recoveryText: string, newPhrase: string): Promise<{ stored: StoredMemberKeys } & Unlocked> {
+  const raw = parseRecoveryKey(recoveryText);
+  if (!raw) throw new Error("Cette clé de récupération n'est pas valide : elle comporte 32 caractères.");
+  if (!stored.recovery_enc) throw new Error("Aucune clé de récupération n'a été créée pour ce compte.");
+  let plain: Bytes;
+  try {
+    plain = await recoveryDecrypt(stored.recovery_enc, raw);
+  } catch {
+    throw new Error("Clé de récupération incorrecte.");
+  }
+  const { enc_private, salt } = await encryptPlain(newPhrase, plain);
+  const next: StoredMemberKeys = { public_key: stored.public_key, pq_public_key: stored.pq_public_key ?? null, enc_private, salt, ...ARGON2_STORED, recovery_enc: stored.recovery_enc };
+  const unlocked = await unlockMemberKeys(next, newPhrase);
+  return { stored: next, ...unlocked };
+}
+
+/** Crée les clés d'un membre (ECDH + ML-KEM-768), les chiffre avec sa phrase, et prépare sa clé de récupération (à montrer une seule fois). */
+export async function createMemberKeys(phrase: string): Promise<{ stored: StoredMemberKeys; recoveryKey: string } & Unlocked> {
   const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
   const pub = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
   const pkcs8 = new Uint8Array(await crypto.subtle.exportKey("pkcs8", pair.privateKey));
   const seed = newPqSeed();
   const pqPublic = pqKeysFromSeed(seed).publicKey;
-  const { enc_private, salt } = await encryptPlain(phrase, packPlain(pkcs8, seed));
-  const stored: StoredMemberKeys = { public_key: toB64u(pub), pq_public_key: toB64u(pqPublic), enc_private, salt, ...ARGON2_STORED };
+  const plain = packPlain(pkcs8, seed);
+  const { enc_private, salt } = await encryptPlain(phrase, plain);
+  const recoveryKey = newRecoveryKey();
+  const recovery_enc = await recoveryEncrypt(plain, parseRecoveryKey(recoveryKey)!);
+  const stored: StoredMemberKeys = { public_key: toB64u(pub), pq_public_key: toB64u(pqPublic), enc_private, salt, ...ARGON2_STORED, recovery_enc };
   const pq: SessionPq = { seedB64: toB64u(seed), ecPublicB64: stored.public_key };
-  return { stored, privateKey: attachPq(await importPrivate(pkcs8), pq, stored.pq_public_key), pkcs8B64: toB64u(pkcs8), pq };
+  return { stored, recoveryKey, privateKey: attachPq(await importPrivate(pkcs8), pq, stored.pq_public_key), pkcs8B64: toB64u(pkcs8), pq };
 }
 
 /** Déchiffre les clés privées avec la phrase. Lève une erreur si la phrase est fausse. */
@@ -175,7 +286,8 @@ export async function privateFromPkcs8(pkcs8B64: string, pq?: SessionPq | null):
 export async function rewrapMemberKeys(stored: StoredMemberKeys, oldPhrase: string, newPhrase: string): Promise<StoredMemberKeys> {
   const plain = await decryptPlain(stored, oldPhrase); // le contenu (graine ML-KEM comprise) est recopié tel quel
   const { enc_private, salt } = await encryptPlain(newPhrase, plain);
-  return { public_key: stored.public_key, pq_public_key: stored.pq_public_key ?? null, enc_private, salt, ...ARGON2_STORED };
+  // Le contenu chiffré ne change pas : la copie de récupération reste valable et suit le compte.
+  return { public_key: stored.public_key, pq_public_key: stored.pq_public_key ?? null, enc_private, salt, ...ARGON2_STORED, recovery_enc: stored.recovery_enc };
 }
 
 /**
@@ -188,7 +300,8 @@ export async function upgradeMemberKeys(stored: StoredMemberKeys, phrase: string
   if (seed || stored.pq_public_key) throw new Error("Ce compte est déjà en version post-quantique");
   const newSeed = newPqSeed();
   const { enc_private, salt } = await encryptPlain(phrase, packPlain(pkcs8, newSeed));
-  const next: StoredMemberKeys = { public_key: stored.public_key, pq_public_key: toB64u(pqKeysFromSeed(newSeed).publicKey), enc_private, salt, ...ARGON2_STORED };
+  // Le contenu chiffré change (graine ML-KEM ajoutée) : une ancienne copie de récupération ne le reflèterait plus, on l'efface (null).
+  const next: StoredMemberKeys = { public_key: stored.public_key, pq_public_key: toB64u(pqKeysFromSeed(newSeed).publicKey), enc_private, salt, ...ARGON2_STORED, recovery_enc: null };
   return { stored: next, pq: { seedB64: toB64u(newSeed), ecPublicB64: stored.public_key } };
 }
 

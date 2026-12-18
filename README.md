@@ -14,6 +14,7 @@ Ce dépôt contient le code de [Team Vault](https://teamvault.fr) qui s'exécute
 | `src/lib/keystore.ts` | Stockage local des clés |
 | `cli/tv.mjs` | La ligne de commande, un seul fichier sans dépendance |
 | `scripts/pq-test.mjs` | Tests de l'enveloppe hybride (sans serveur ni base) |
+| `scripts/recovery-test.mjs` | Tests de la clé de récupération (sans serveur ni base) |
 
 ## Ce qu'il ne contient pas
 
