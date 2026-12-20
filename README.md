@@ -15,6 +15,7 @@ Ce dépôt contient le code de [Team Vault](https://teamvault.fr) qui s'exécute
 | `cli/tv.mjs` | La ligne de commande, un seul fichier sans dépendance |
 | `scripts/pq-test.mjs` | Tests de l'enveloppe hybride (sans serveur ni base) |
 | `scripts/recovery-test.mjs` | Tests de la clé de récupération (sans serveur ni base) |
+| `scripts/bound-secret-test.mjs` | Tests de la liaison entre la valeur d'un secret et son libellé (sans serveur ni base) |
 
 ## Ce qu'il ne contient pas
 
@@ -38,7 +39,7 @@ curl -fsSL https://teamvault.fr/tv.mjs | sha256sum
 sha256sum cli/tv.mjs
 ```
 
-Empreinte attendue pour cette version : `cc799436efa027cbb4b67ec1f1c2540b3e3544f11ce3d25b3ad594edac46a8a7` (aussi affichée sur la page [/cli](https://teamvault.fr/cli)). Les empreintes de tous les fichiers de ce dépôt sont dans `SHA256SUMS` (`sha256sum -c SHA256SUMS`, fins de ligne LF).
+Empreinte attendue pour cette version : `61278c445fbe5102ffad5e3b222e4a591bda07134be46a7cc5eeaeb4bcbb3047` (aussi affichée sur la page [/cli](https://teamvault.fr/cli)). Les empreintes de tous les fichiers de ce dépôt sont dans `SHA256SUMS` (`sha256sum -c SHA256SUMS`, fins de ligne LF).
 
 ## Les limites, dites franchement
 

@@ -1,6 +1,6 @@
 {
   "name": "team-vault-cli",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Utilisez vos coffres Team Vault comme variables d'environnement : tv login, tv pull, tv run. Chiffrement de bout en bout, aucune dépendance.",
   "type": "module",
   "bin": {

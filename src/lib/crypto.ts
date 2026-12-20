@@ -47,6 +47,37 @@ export async function decryptText(key: CryptoKey, payload: string): Promise<stri
   return td.decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ct));
 }
 
+// ---- Valeur d'un secret liée à son libellé (intégrité) ----
+// Sans cette liaison, un serveur compromis pourrait échanger les valeurs de deux secrets d'un même coffre : chaque valeur se déchiffre
+// seule avec la clé du coffre. En passant le libellé (en clair, côté navigateur) comme « données associées » d'AES-GCM, une valeur ne
+// s'ouvre plus que sous SON libellé. Le format reste IV + texte chiffré : seuls les écrivains et lecteurs changent.
+// Déploiement en deux temps : 1) tous les lecteurs acceptent les deux formats (essai avec liaison, puis sans : anciens secrets) ;
+// 2) quand la ligne de commande est à jour partout, on passe BIND_SECRET_VALUES à true pour que les nouvelles écritures soient liées.
+export const BIND_SECRET_VALUES = false;
+const bindAad = (label: string) => te.encode(`tv2|${label}`);
+
+export async function encryptSecretValue(key: CryptoKey, plain: string, label: string, bind: boolean = BIND_SECRET_VALUES): Promise<string> {
+  if (!bind) return encryptText(key, plain);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: bindAad(label) }, key, te.encode(plain)));
+  const out = new Uint8Array(iv.length + ct.length);
+  out.set(iv);
+  out.set(ct, iv.length);
+  return toB64u(out);
+}
+
+/** Ouvre la valeur d'un secret : d'abord liée à son libellé, sinon ancien format (sans liaison). Échoue si la valeur n'appartient pas à ce libellé. */
+export async function decryptSecretValue(key: CryptoKey, payload: string, label: string): Promise<string> {
+  const data = fromB64u(payload);
+  const iv = data.slice(0, 12);
+  const ct = data.slice(12);
+  try {
+    return td.decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: bindAad(label) }, key, ct));
+  } catch {
+    return td.decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, ct));
+  }
+}
+
 /** Chiffre des octets (fichier) : renvoie IV (12 octets) + texte chiffré, en binaire brut. */
 export async function encryptBytes(key: CryptoKey, plain: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
   const iv = crypto.getRandomValues(new Uint8Array(12));

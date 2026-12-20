@@ -18,7 +18,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { homedir, hostname, userInfo } from "node:os";
 import { join } from "node:path";
 
-const VERSION = "0.4.0";
+const VERSION = "0.4.1";
 /** Adresse du service par défaut : modifiable avec --server ou la variable TV_SERVER. */
 const DEFAULT_SERVER = "https://www.teamvault.fr";
 const HELP = `Team Vault CLI ${VERSION}
@@ -59,6 +59,31 @@ const b64u = (s) => Uint8Array.from(Buffer.from(s.replace(/-/g, "+").replace(/_/
 const toB64u = (bytes) => Buffer.from(bytes).toString("base64url");
 const sha256Hex = async (s) => Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s))).toString("hex");
 const ECDH = { name: "ECDH", namedCurve: "P-256" };
+
+// Valeur d'un secret liée à son libellé (données associées AES-GCM « tv2|<libellé> ») : mêmes règles que le site (src/lib/crypto.ts).
+// Lecture : essai avec liaison, puis ancien format. Écriture : liée seulement quand BIND_SECRET_VALUES passe à true (après mise à jour de tous les outils).
+const BIND_SECRET_VALUES = false;
+const bindAad = (label) => new TextEncoder().encode(`tv2|${label}`);
+
+async function decryptValue(key, payload, label) {
+  const d = b64u(payload);
+  const iv = d.slice(0, 12);
+  try {
+    return new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: bindAad(label) }, key, d.slice(12)));
+  } catch {
+    return new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, d.slice(12)));
+  }
+}
+
+async function encryptValue(key, plain, label) {
+  if (!BIND_SECRET_VALUES) return encrypt(key, plain);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: bindAad(label) }, key, new TextEncoder().encode(plain)));
+  const out = new Uint8Array(iv.length + ct.length);
+  out.set(iv);
+  out.set(ct, iv.length);
+  return toB64u(out);
+}
 
 async function decrypt(key, payload) {
   const d = b64u(payload);
@@ -152,7 +177,10 @@ export function toEnvPairs(items, includeAccounts) {
 }
 
 const decryptRows = async (key, rows) =>
-  Promise.all(rows.map(async (r) => decodeItem(await decrypt(key, r.label_enc), await decrypt(key, r.value_enc))));
+  Promise.all(rows.map(async (r) => {
+    const label = await decrypt(key, r.label_enc);
+    return decodeItem(label, await decryptValue(key, r.value_enc, label));
+  }));
 
 // ---------- Avec un lien de partage ----------
 export async function fetchItems(link, passphrase = process.env.TV_PASSPHRASE) {
@@ -426,7 +454,10 @@ async function loadWritable(target) {
   const rows = await fetchRows(c, v);
   let existing;
   try {
-    existing = await Promise.all(rows.map(async (r) => ({ id: r.id, label: await decrypt(v.key, r.label_enc), payload: await decrypt(v.key, r.value_enc) })));
+    existing = await Promise.all(rows.map(async (r) => {
+      const label = await decrypt(v.key, r.label_enc);
+      return { id: r.id, label, payload: await decryptValue(v.key, r.value_enc, label) };
+    }));
   } catch {
     fail("déchiffrement impossible : la clé du coffre a changé, redonnez l'accès à cette machine dans le navigateur.");
   }
@@ -476,7 +507,7 @@ async function setSecrets(target, rest, flags) {
     const old = existing.find((e) => e.label === sp.label);
     const payload = buildPayload(old?.payload, { kind: flags.account ? "account" : "secret", value, username: flags.username, url: flags.url });
     if (payload.length > 28000) fail(`« ${sp.label} » est trop long (30 000 caractères au plus).`);
-    const body = { wrapped_key: v.wrapped, label_enc: await encrypt(v.key, sp.label), value_enc: await encrypt(v.key, payload) };
+    const body = { wrapped_key: v.wrapped, label_enc: await encrypt(v.key, sp.label), value_enc: await encryptValue(v.key, payload, sp.label) };
     const r = old
       ? await api(c.server, `/api/cli/me/vaults/${v.id}/secrets`, { method: "PATCH", token: c.token, body: { ...body, id: old.id } })
       : await api(c.server, `/api/cli/me/vaults/${v.id}/secrets`, { method: "POST", token: c.token, body });
